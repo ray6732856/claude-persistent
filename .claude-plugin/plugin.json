@@ -1,0 +1,18 @@
+{
+  "name": "persistent",
+  "version": "0.1.0",
+  "description": "Persistent mode for Claude Code: keep working on one goal for hours, with a time budget, self-scheduled sleep, checkpoints and an independent verify gate.",
+  "types": "./types/index.d.ts",
+  "author": {
+    "name": "Ray Li"
+  },
+  "license": "MIT",
+  "keywords": [
+    "persistent",
+    "long-running",
+    "agent",
+    "loop",
+    "autonomous",
+    "codex"
+  ]
+}

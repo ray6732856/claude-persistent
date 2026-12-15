@@ -1,0 +1,13 @@
+{
+  "name": "claude-persistent",
+  "owner": {
+    "name": "Ray Li"
+  },
+  "plugins": [
+    {
+      "name": "persistent",
+      "source": "./",
+      "description": "Persistent mode for Claude Code: keep working on one goal for hours, with a time budget, self-scheduled sleep, checkpoints and an independent verify gate."
+    }
+  ]
+}
