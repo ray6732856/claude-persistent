@@ -3,6 +3,18 @@
   "version": "0.1.0",
   "description": "Persistent mode for Claude Code: keep working on one goal for hours, with a time budget, self-scheduled sleep, checkpoints and an independent verify gate.",
   "types": "./types/index.d.ts",
+  "userConfig": {
+    "language": {
+      "type": "string",
+      "title": "Language",
+      "description": "Interface language: en (English) or zh-TW (Traditional Chinese).",
+      "options": [
+        "en",
+        "zh-TW"
+      ],
+      "default": "en"
+    }
+  },
   "author": {
     "name": "Ray Li"
   },

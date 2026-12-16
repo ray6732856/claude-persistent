@@ -9,7 +9,7 @@ Inspired by the Persistent mode that shipped in OpenAI Codex with GPT-6.3 Astra 
 ```
 
 ```
-∞ Persistent working · round 7 · 3h12m left · next: fix the date parser edge case
+∞ Persistent working · round 7 · 3h 12m left · next: fix the date parser edge case
 ```
 
 ## Why
@@ -58,6 +58,29 @@ In the desktop app: click **+** next to the prompt box, **Plugins**, **Add marke
 | `--max-rounds` | 300 | Hard cap on how many times Claude is sent back. |
 
 You can also just ask: *"use persistent mode to get the build green, verify with `npm run build`"*. Claude calls the `start` tool itself, but only when you ask for it in your own words.
+
+### Language
+
+The interface is in English by default. Set the `language` option to `zh-TW` for Traditional Chinese. It switches everything the mod says: the messages Claude gets each round, the tool descriptions, `/persistent help`, `/persistent status`, toasts and the band above the prompt.
+
+| Value | Language |
+|---|---|
+| `en` (default) | English |
+| `zh-TW` | Traditional Chinese (繁體中文) |
+
+Any of these works:
+
+- **When installing**, the install screen asks for the plugin's options.
+- **In a session**, open `/config` and pick a value on the `persistent` › Language row. The mod reloads with the new language.
+- **From a shell**:
+
+  ```bash
+  echo '{"language":"zh-TW"}' | claude plugin configure persistent@claude-persistent --values-stdin
+  ```
+
+  `claude plugin configure persistent@claude-persistent` with no input shows the current value.
+
+A run already in progress keeps the notes it already wrote (such as why it paused) in the language it wrote them in. Everything after the switch uses the new language.
 
 ### Good goals
 
@@ -118,7 +141,7 @@ claude plugin validate .
 claude plugin test .
 ```
 
-`hooks/logic.ts` is pure (parsing, the stop decision, the messages). `tests/` covers the stop and wrap-up rules plus a full flow: start, sent back, checkpoint, sleep and wake on a mocked clock, verify fail, verify pass, Esc pause, resume on reply, deadline wrap-up.
+`hooks/logic.ts` is pure (parsing, the stop decision, the messages). `hooks/i18n.ts` holds every string in both languages. `register(on, options)` reads `options.language` once and passes it down. `tests/` covers the stop and wrap-up rules plus a full flow, run once in each language: start, sent back, checkpoint, sleep and wake on a mocked clock, verify fail, verify pass, Esc pause, resume on reply, deadline wrap-up. `tests/acceptance-english.test.ts` was written before the English interface existed and is pinned by `tests/acceptance-english.sha256`.
 
 ## 中文說明
 
@@ -128,7 +151,15 @@ Claude Code 版的 Persistent 模式。給一個目標和時間預算，Claude �
 /persistent --hours 4 --verify "npm test" 把失敗的測試全部修好
 ```
 
-按 Esc 暫停，直接回覆會接著做，`/persistent stop` 結束。介面和給模型的提示目前是繁體中文。
+按 Esc 暫停，直接回覆會接著做，`/persistent stop` 結束。
+
+介面預設是英文。要用繁體中文，把 `language` 設成 `zh-TW`：安裝時的選項畫面、session 裡的 `/config`，或在終端機執行
+
+```bash
+echo '{"language":"zh-TW"}' | claude plugin configure persistent@claude-persistent --values-stdin
+```
+
+切換後，給模型的提示、工具說明、`/persistent help`、狀態和提示框上方的狀態列都會變成中文。
 
 ## License
 

@@ -5,13 +5,14 @@ import type { PersistentRun } from '../types'
 import {
   DEFAULT_HOURS,
   DEFAULT_MAX_ROUNDS,
-  HELP,
   MAX_SLEEP_MINUTES,
   MINUTE,
+  TEXT,
   clamp,
   decideStop,
   fmtClock,
   fmtDuration,
+  helpText,
   isLive,
   kickoffMessage,
   newRun,
@@ -20,6 +21,7 @@ import {
   statusLabel,
   statusText,
   tail,
+  toLang,
   wakeMessage,
 } from './logic'
 
@@ -44,7 +46,20 @@ const patch =
   run =>
     run ? { ...run, ...fields } : run
 
-export const register: Register = on => {
+/** A tool's input schema: shared shape, property descriptions in the chosen language. */
+function schema(props: Record<string, string>, types: Record<string, 'string' | 'number'>, required: string[]) {
+  const properties: Record<string, { type: string; description: string }> = {}
+  for (const key of Object.keys(types)) properties[key] = { type: types[key] ?? 'string', description: props[key] ?? '' }
+  return { type: 'object' as const, properties, required }
+}
+
+export const register: Register = (on, options) => {
+  // The interface language, from the plugin's `language` setting (default English).
+  const lang = toLang(options?.language)
+  const t = TEXT[lang]
+  const dur = (ms: number) => fmtDuration(ms, lang)
+  const failed = (e: unknown) => answer(t.toolFailed(String((e as { tool?: string }).tool)))
+
   // ---------------------------------------------------------------- session
 
   on('session.start', async ($, e, next) => {
@@ -52,99 +67,64 @@ export const register: Register = on => {
 
     await $.command.register({
       name: 'persistent',
-      description: 'Persistent 模式：讓 Claude 對一個目標持續做好幾個小時（/persistent help 看用法）',
-      argumentHint: '[--hours N] [--verify "指令"] <目標> | status | pause | resume | stop',
+      description: t.commandDescription,
+      argumentHint: t.commandArgumentHint,
     })
 
     await $.tool.register({
       name: 'start',
-      title: 'Persistent: start',
+      title: t.tools.start.title,
       isDeferred: false,
-      description:
-        "Start Persistent mode on one goal: you keep working across many turns (up to a time budget) and are re-prompted whenever you try to stop, until you call done. Call this ONLY when the user explicitly asks, in their own words, for persistent / long-running / keep-going-until-done work. Write concrete, verifiable criteria. Give verify_command when a shell command can prove completion (tests, build, benchmark).",
-      inputSchema: {
-        type: 'object',
-        properties: {
-          goal: { type: 'string', description: "The outcome to reach, in the user's words." },
-          criteria: { type: 'string', description: 'Concrete, checkable completion criteria.' },
-          verify_command: {
-            type: 'string',
-            description: 'Optional shell command run in the session folder when you call done; exit code 0 means pass.',
-          },
-          hours: { type: 'number', description: `Time budget in hours, default ${DEFAULT_HOURS}, max 24.` },
-          max_rounds: { type: 'number', description: `Max re-prompts, default ${DEFAULT_MAX_ROUNDS}.` },
-        },
-        required: ['goal', 'criteria'],
-      },
+      description: t.tools.start.description,
+      inputSchema: schema(
+        t.tools.start.props,
+        { goal: 'string', criteria: 'string', verify_command: 'string', hours: 'number', max_rounds: 'number' },
+        ['goal', 'criteria'],
+      ),
     })
 
     await $.tool.register({
       name: 'checkpoint',
-      title: 'Persistent: checkpoint',
+      title: t.tools.checkpoint.title,
       isDeferred: false,
-      description:
-        'Persistent mode: record progress and the next step so the run survives compaction and you can resume cleanly. Call after each meaningful chunk of work. May also set or sharpen the completion criteria.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          progress: { type: 'string', description: 'What is now true or done, with evidence pointers.' },
-          up_next: { type: 'string', description: 'The very next concrete step.' },
-          criteria: { type: 'string', description: 'Optional: set or refine the completion criteria.' },
-        },
-        required: ['progress', 'up_next'],
-      },
+      description: t.tools.checkpoint.description,
+      inputSchema: schema(
+        t.tools.checkpoint.props,
+        { progress: 'string', up_next: 'string', criteria: 'string' },
+        ['progress', 'up_next'],
+      ),
     })
 
     await $.tool.register({
       name: 'sleep',
-      title: 'Persistent: sleep',
+      title: t.tools.sleep.title,
       isDeferred: false,
-      description: `Persistent mode: rest without spending tokens while waiting for something external (CI, a deploy, a scheduled job, someone else). You are woken automatically after the given minutes (1 to ${MAX_SLEEP_MINUTES}), or earlier if the user writes. After calling this, end your turn. Do not use it to wait on work you could do now.`,
-      inputSchema: {
-        type: 'object',
-        properties: {
-          minutes: { type: 'number', description: 'How long to rest. Short (2 to 10) for CI, longer for slow jobs.' },
-          waiting_for: { type: 'string', description: 'What you are waiting for and what to check on waking.' },
-        },
-        required: ['minutes', 'waiting_for'],
-      },
+      description: t.tools.sleep.description,
+      inputSchema: schema(t.tools.sleep.props, { minutes: 'number', waiting_for: 'string' }, ['minutes', 'waiting_for']),
     })
 
     await $.tool.register({
       name: 'wait_for_user',
-      title: 'Persistent: wait for user',
+      title: t.tools.wait_for_user.title,
       isDeferred: false,
-      description:
-        'Persistent mode: pause because you need a decision, approval, credential or information only the user can give, or the next step is outside your authorization. Ask one clear question, then end your turn. The run resumes when the user replies.',
-      inputSchema: {
-        type: 'object',
-        properties: { question: { type: 'string', description: 'The one question or approval you need.' } },
-        required: ['question'],
-      },
+      description: t.tools.wait_for_user.description,
+      inputSchema: schema(t.tools.wait_for_user.props, { question: 'string' }, ['question']),
     })
 
     await $.tool.register({
       name: 'done',
-      title: 'Persistent: done',
+      title: t.tools.done.title,
       isDeferred: false,
-      description:
-        'Persistent mode: declare the goal complete. Give evidence that each completion criterion is met. If the run has a verify command it is executed now, and a failure sends you back to work. After it is accepted, write the final report to the user and end your turn.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          summary: { type: 'string', description: 'What was achieved.' },
-          evidence: { type: 'string', description: 'How each criterion was verified (commands, outputs, files).' },
-        },
-        required: ['summary', 'evidence'],
-      },
+      description: t.tools.done.description,
+      inputSchema: schema(t.tools.done.props, { summary: 'string', evidence: 'string' }, ['summary', 'evidence']),
     })
 
     await $.tool.register({
       name: 'status',
-      title: 'Persistent: status',
+      title: t.tools.status.title,
       isDeferred: false,
-      description: 'Persistent mode: read the clock and the run state (time left, rounds, criteria, last checkpoint).',
-      inputSchema: { type: 'object', properties: {} },
+      description: t.tools.status.description,
+      inputSchema: schema(t.tools.status.props, {}, []),
     })
 
     // The alarm clock: wakes a sleeping run once its time comes. It lives for
@@ -167,7 +147,7 @@ export const register: Register = on => {
             { lasts: 'transcript' },
           )
           if (woke && woke.id === id && woke.status === 'working') {
-            await $.prompt.submit({ text: wakeMessage(woke, now) })
+            await $.prompt.submit({ text: wakeMessage(woke, now, lang) })
           }
         } finally {
           isTicking = false
@@ -181,47 +161,47 @@ export const register: Register = on => {
   // ---------------------------------------------------------------- command
 
   on('command.run', { command: 'persistent' }, async ($, e) => {
-    const parsed = parseArgs(e.args)
+    const parsed = parseArgs(e.args, lang)
     const now = await $.clock.now()
     const current = (await read($, runRef)) ?? null
 
-    if (parsed.kind === 'help') return { text: HELP }
+    if (parsed.kind === 'help') return { text: helpText(lang) }
     if (parsed.kind === 'error') return { text: parsed.message }
 
     if (parsed.kind === 'sub') {
-      if (parsed.sub === 'status') return { text: statusText(current, now) }
+      if (parsed.sub === 'status') return { text: statusText(current, now, lang) }
 
       if (parsed.sub === 'stop') {
-        if (!isLive(current)) return { text: '目前沒有進行中的 Persistent 任務。' }
-        await update($, runRef, patch({ status: 'ended', note: '使用者結束' }), { lasts: 'transcript' })
+        if (!isLive(current)) return { text: t.noLiveRun }
+        await update($, runRef, patch({ status: 'ended', note: t.noteStopped }), { lasts: 'transcript' })
         return {
-          text: `已結束 Persistent 任務（做了 ${fmtDuration(now - current.startedAt)}，${current.rounds} 輪）。`,
-          context: ['The user ended Persistent mode. Do not continue the persistent goal unless asked again.'],
+          text: t.stopped(dur(now - current.startedAt), current.rounds),
+          context: [t.stoppedContext],
         }
       }
 
       if (parsed.sub === 'pause') {
-        if (!isLive(current)) return { text: '目前沒有進行中的 Persistent 任務。' }
-        await update($, runRef, patch({ status: 'paused', note: '使用者暫停' }), { lasts: 'transcript' })
-        return { text: '已暫停。/persistent resume 或直接回覆就會接著做。' }
+        if (!isLive(current)) return { text: t.noLiveRun }
+        await update($, runRef, patch({ status: 'paused', note: t.notePaused }), { lasts: 'transcript' })
+        return { text: t.paused }
       }
 
       // resume
       if (!current || current.status === 'done' || current.status === 'ended') {
-        return { text: '沒有可以繼續的 Persistent 任務。' }
+        return { text: t.nothingToResume }
       }
-      if (now >= current.deadline) return { text: '時間預算已經用完。用 /persistent --hours N <目標> 重新開始。' }
+      if (now >= current.deadline) return { text: t.budgetUsedUp }
       const resumed = await update($, runRef, patch({ status: 'working', note: '', sleepUntil: 0 }), { lasts: 'transcript' })
       if (resumed) {
-        await $.prompt.submit({ text: resumeMessage(resumed, now), asUser: true, consent: 'Typed /persistent resume' })
+        await $.prompt.submit({ text: resumeMessage(resumed, now, lang), asUser: true, consent: 'Typed /persistent resume' })
       }
-      return { text: '接著做。' }
+      return { text: t.continuing }
     }
 
     // start
     if (isLive(current)) {
       return {
-        text: `已經有一個 Persistent 任務（${statusLabel(current.status)}）：${current.goal}\n先 /persistent stop 再開新的。`,
+        text: t.alreadyRunning(statusLabel(current.status, lang), current.goal),
       }
     }
     const run = newRun({
@@ -234,9 +214,9 @@ export const register: Register = on => {
       now,
     })
     await update($, runRef, () => run, { lasts: 'transcript' })
-    await $.prompt.submit({ text: kickoffMessage(run, now), asUser: true, consent: 'Typed /persistent' })
+    await $.prompt.submit({ text: kickoffMessage(run, now, lang), asUser: true, consent: 'Typed /persistent' })
     return {
-      text: `Persistent 開始，預算 ${fmtDuration(run.deadline - now)}（到 ${fmtClock(run.deadline)}）。按 Esc 暫停，/persistent stop 結束。`,
+      text: t.started(dur(run.deadline - now), fmtClock(run.deadline)),
     }
   })
 
@@ -247,13 +227,13 @@ export const register: Register = on => {
     const current = (await read($, runRef)) ?? null
     if (isLive(current)) {
       return answer(
-        `A Persistent run is already ${current.status}: "${current.goal}". Ask the user to /persistent stop it first.`,
+        t.toolAlready(statusLabel(current.status, lang), current.goal),
         { isStarted: false },
       )
     }
     const goal = str(e.goal)
     const criteria = str(e.criteria)
-    if (!goal || !criteria) return answer('goal and criteria are both required.', { isStarted: false })
+    if (!goal || !criteria) return answer(t.toolNeedsGoal, { isStarted: false })
     const hours = typeof e.hours === 'number' && e.hours > 0 ? e.hours : DEFAULT_HOURS
     const maxRounds =
       typeof e.max_rounds === 'number' && e.max_rounds >= 1
@@ -261,15 +241,15 @@ export const register: Register = on => {
         : DEFAULT_MAX_ROUNDS
     const run = newRun({ id: crypto.randomUUID(), goal, criteria, verify: str(e.verify_command), hours, maxRounds, now })
     await update($, runRef, () => run, { lasts: 'transcript' })
-    $.ui.toast(`Persistent 開始，預算 ${fmtDuration(run.deadline - now)}`)
-    return answer(kickoffMessage(run, now), { isStarted: true, deadline: run.deadline })
+    $.ui.toast(t.toolStartToast(dur(run.deadline - now)))
+    return answer(kickoffMessage(run, now, lang), { isStarted: true, deadline: run.deadline })
   }).catch(($, e, next) =>
-    next.called ? next(e) : answer(`Persistent tool failed: ${String((e as { tool?: string }).tool)}. Try again or ask the user to run /persistent status.`),
+    next.called ? next(e) : failed(e),
   )
 
   on('tool.run', { tool: 'mcp__persistent__checkpoint' }, async ($, e) => {
     const current = (await read($, runRef)) ?? null
-    if (!isLive(current)) return answer('No Persistent run is active.')
+    if (!isLive(current)) return answer(t.noActiveRun)
     const progress = str(e.progress)
     const upNext = str(e.up_next)
     const criteria = str(e.criteria)
@@ -288,46 +268,42 @@ export const register: Register = on => {
       { lasts: 'transcript' },
     )
     const now = await $.clock.now()
-    return answer(`Checkpoint saved. Time left: ${fmtDuration((saved?.deadline ?? now) - now)}.`)
+    return answer(t.checkpointSaved(dur((saved?.deadline ?? now) - now)))
   }).catch(($, e, next) =>
-    next.called ? next(e) : answer(`Persistent tool failed: ${String((e as { tool?: string }).tool)}. Try again or ask the user to run /persistent status.`),
+    next.called ? next(e) : failed(e),
   )
 
   on('tool.run', { tool: 'mcp__persistent__sleep' }, async ($, e) => {
     const current = (await read($, runRef)) ?? null
-    if (!current || current.status !== 'working') return answer('No working Persistent run to put to sleep.')
+    if (!current || current.status !== 'working') return answer(t.noRunToSleep)
     const now = await $.clock.now()
     const asked = typeof e.minutes === 'number' && Number.isFinite(e.minutes) ? e.minutes : 5
     const minutes = clamp(asked, 1, MAX_SLEEP_MINUTES)
     const until = Math.min(now + minutes * MINUTE, current.deadline)
     await update($, runRef, patch({ status: 'sleeping', sleepUntil: until, sleepReason: str(e.waiting_for) }), { lasts: 'transcript' })
-    return answer(
-      `Sleeping until ${fmtClock(until)} (${fmtDuration(until - now)}). End your turn now. You will be woken automatically, or earlier if the user writes.`,
-    )
+    return answer(t.sleepingUntil(fmtClock(until), dur(until - now)))
   }).catch(($, e, next) =>
-    next.called ? next(e) : answer(`Persistent tool failed: ${String((e as { tool?: string }).tool)}. Try again or ask the user to run /persistent status.`),
+    next.called ? next(e) : failed(e),
   )
 
   on('tool.run', { tool: 'mcp__persistent__wait_for_user' }, async ($, e) => {
     const current = (await read($, runRef)) ?? null
-    if (!isLive(current)) return answer('No Persistent run is active.')
+    if (!isLive(current)) return answer(t.noActiveRun)
     const question = str(e.question)
     await update($, runRef, patch({ status: 'waiting-user', note: question.slice(0, 200) }), { lasts: 'transcript' })
-    await $.ui.notify(question || 'Persistent 需要你回覆', { title: 'Persistent 等你回覆' }).catch(() => undefined)
-    return answer(
-      'Paused for the user. Ask the question plainly in your reply, then end your turn. The run resumes when they answer.',
-    )
+    await $.ui.notify(question || t.waitNotifyFallback, { title: t.waitNotifyTitle }).catch(() => undefined)
+    return answer(t.waitAnswer)
   }).catch(($, e, next) =>
-    next.called ? next(e) : answer(`Persistent tool failed: ${String((e as { tool?: string }).tool)}. Try again or ask the user to run /persistent status.`),
+    next.called ? next(e) : failed(e),
   )
 
   on('tool.run', { tool: 'mcp__persistent__done' }, async ($, e) => {
     const current = (await read($, runRef)) ?? null
     if (!current || (current.status !== 'working' && current.status !== 'wrapping')) {
-      return answer('No working Persistent run to complete.')
+      return answer(t.noRunToComplete)
     }
     const evidence = str(e.evidence)
-    if (!evidence) return answer('Rejected: give evidence for each completion criterion.', { isDone: false })
+    if (!evidence) return answer(t.needEvidence, { isDone: false })
 
     if (current.verify) {
       const at = await $.clock.now()
@@ -338,36 +314,30 @@ export const register: Register = on => {
         isPassed = ran.exitCode === 0
         output = `exit ${ran.exitCode}\n${ran.stdout}\n${ran.stderr}`
       } catch (err) {
-        output = `verify command could not finish: ${err instanceof Error ? err.message : String(err)}`
+        output = t.verifyCouldNotFinish(err instanceof Error ? err.message : String(err))
       }
       const lastVerify = { isPassed, at, tail: tail(output.trim()) }
       await update($, runRef, patch({ lastVerify }), { lasts: 'transcript' })
       if (!isPassed) {
-        return answer(
-          `Rejected: the verify command failed, so the goal is not done. Keep working.\n$ ${current.verify}\n${lastVerify.tail}`,
-          { isDone: false },
-        )
+        return answer(t.verifyRejected(current.verify, lastVerify.tail), { isDone: false })
       }
     }
 
     const now = await $.clock.now()
     await update($, runRef, patch({ status: 'done', note: str(e.summary).slice(0, 200) }), { lasts: 'transcript' })
-    const text = `Persistent 完成：${current.goal}（${fmtDuration(now - current.startedAt)}，${current.rounds} 輪）`
+    const text = t.doneToast(current.goal, dur(now - current.startedAt), current.rounds)
     $.ui.toast(text)
     await $.ui.notify(text, { title: 'Persistent' }).catch(() => undefined)
-    return answer(
-      `Accepted${current.verify ? ' (verify command passed)' : ''}. Now write the final report to the user: what was done, the evidence, anything left, suggested next steps. Then end your turn.`,
-      { isDone: true },
-    )
+    return answer(t.accepted(!!current.verify), { isDone: true })
   }).catch(($, e, next) =>
-    next.called ? next(e) : answer(`Persistent tool failed: ${String((e as { tool?: string }).tool)}. Try again or ask the user to run /persistent status.`),
+    next.called ? next(e) : failed(e),
   )
 
   on('tool.run', { tool: 'mcp__persistent__status' }, async $ => {
     const now = await $.clock.now()
-    return answer(statusText((await read($, runRef)) ?? null, now), { now })
+    return answer(statusText((await read($, runRef)) ?? null, now, lang), { now })
   }).catch(($, e, next) =>
-    next.called ? next(e) : answer(`Persistent tool failed: ${String((e as { tool?: string }).tool)}. Try again or ask the user to run /persistent status.`),
+    next.called ? next(e) : failed(e),
   )
 
   // ---------------------------------------------------------------- the loop
@@ -379,11 +349,11 @@ export const register: Register = on => {
     if (!isLive(run)) return base
     const now = await $.clock.now()
     const waiting = (e.background_tasks?.length ?? 0) + (e.session_crons?.length ?? 0)
-    const decision = decideStop(run, now, waiting)
+    const decision = decideStop(run, now, waiting, lang)
     const after = decision.next
     if (after) await update($, runRef, () => after, { lasts: 'transcript' })
     if (after?.status === 'ended') {
-      const text = `Persistent 結束：${after.note || run.goal}`
+      const text = t.endedToast(after.note || run.goal)
       $.ui.toast(text)
       await $.ui.notify(text, { title: 'Persistent' }).catch(() => undefined)
     }
@@ -394,8 +364,8 @@ export const register: Register = on => {
   on('session.stop', async ($, e, next) => {
     const run = (await read($, runRef)) ?? null
     if (run && (run.status === 'working' || run.status === 'sleeping' || run.status === 'wrapping')) {
-      await update($, runRef, patch({ status: 'paused', note: '按了 Esc' }), { lasts: 'transcript' })
-      $.ui.toast('Persistent 已暫停。直接回覆或 /persistent resume 會接著做。')
+      await update($, runRef, patch({ status: 'paused', note: t.noteEsc }), { lasts: 'transcript' })
+      $.ui.toast(t.escToast)
     }
     return next(e)
   })
@@ -416,7 +386,7 @@ export const register: Register = on => {
       ...e,
       context: [
         ...(e.context ?? []),
-        `This message continues the Persistent run (${fmtDuration(resumed.deadline - now)} left). Fold the user's input into the plan, then keep going toward the goal: ${resumed.goal}`,
+        t.resumedContext(dur(resumed.deadline - now), resumed.goal),
       ],
     })
   }).catch(($, e, next) => next(e))
@@ -429,12 +399,12 @@ export const register: Register = on => {
     const { Box, Text } = $.ui.resolve(e)
     const now = await $.clock.now()
     const width = Math.max(20, (e.props.bodyColumns ?? 80) - 2)
-    let detail = `第 ${run.rounds} 輪 · 剩 ${fmtDuration(run.deadline - now)}`
-    if (run.status === 'sleeping') detail = `睡到 ${fmtClock(run.sleepUntil)} · 等 ${run.sleepReason}`
-    if (run.status === 'waiting-user') detail = `等你回覆：${run.note}`
-    if (run.status === 'paused') detail = '直接回覆或 /persistent resume 接著做'
-    const upNext = run.status === 'working' && run.upNext ? ` · 下一步：${run.upNext}` : ''
-    const line = `∞ Persistent ${statusLabel(run.status)} · ${detail}${upNext}`
+    let detail = t.bandRound(run.rounds, dur(run.deadline - now))
+    if (run.status === 'sleeping') detail = t.bandSleeping(fmtClock(run.sleepUntil), run.sleepReason)
+    if (run.status === 'waiting-user') detail = t.bandWaiting(run.note)
+    if (run.status === 'paused') detail = t.bandPaused
+    const upNext = run.status === 'working' && run.upNext ? t.bandNext(run.upNext) : ''
+    const line = `∞ Persistent ${statusLabel(run.status, lang)} · ${detail}${upNext}`
     return (
       <Box>
         <Text color={run.status === 'working' ? 'claude' : undefined} dimColor={run.status !== 'working'}>
